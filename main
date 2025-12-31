@@ -1,0 +1,128 @@
+#include <WiFi.h>
+#include <HTTPClient.h>
+#include <ArduinoJson.h>
+#include "AudioTools.h"
+#include "AudioCodecs/CodecMP3.h"
+
+// 配置WiFi
+const char* ssid = "your_SSID";
+const char* password = "your_PASSWORD";
+
+// 语音识别配置
+const char* STT_API_KEY = "google_speech_key";
+const char* STT_URL = "https://speech.googleapis.com/v1/speech:recognize";
+
+// 对话AI配置
+const char* CHAT_API_URL = "https://api.openai.com/v1/chat/completions";
+const char* CHAT_API_KEY = "sk-your-openai-key";
+
+// 音频配置
+I2SStream i2s;
+const int sample_rate = 16000;  // 16kHz采样率
+const int buffer_size = 1024;
+
+// 音频录制函数
+void record_audio(uint8_t* buffer, size_t length) {
+  i2s.begin(i2s.defaultConfig(RX_MODE));
+  i2s.readBytes(buffer, length);
+  i2s.end();
+}
+
+// 语音识别函数
+String speech_to_text(uint8_t* audio_data, size_t data_size) {
+  HTTPClient http;
+  http.begin(STT_URL "?key=" STT_API_KEY);
+  http.addHeader("Content-Type", "application/json");
+
+  // 构建请求体
+  DynamicJsonDocument doc(1024);
+  doc["config"]["encoding"] = "LINEAR16";
+  doc["config"]["sampleRateHertz"] = sample_rate;
+  doc["config"]["languageCode"] = "zh-CN";
+  doc["audio"]["content"] = base64::encode(audio_data, data_size);
+
+  String payload;
+  serializeJson(doc, payload);
+  
+  int httpCode = http.POST(payload);
+  if (httpCode == HTTP_CODE_OK) {
+    String response = http.getString();
+    DynamicJsonDocument resDoc(1024);
+    deserializeJson(resDoc, response);
+    return resDoc["results"][0]["alternatives"][0]["transcript"].as<String>();
+  }
+  return "";
+}
+
+// 生成对话回复
+String generate_response(String input) {
+  HTTPClient http;
+  http.begin(CHAT_API_URL);
+  http.addHeader("Content-Type", "application/json");
+  http.addHeader("Authorization", "Bearer " String(CHAT_API_KEY));
+
+  DynamicJsonDocument doc(2048);
+  doc["model"] = "gpt-3.5-turbo";
+  JsonArray messages = doc.createNestedArray("messages");
+  JsonObject message = messages.createNestedObject();
+  message["role"] = "user";
+  message["content"] = input;
+
+  String payload;
+  serializeJson(doc, payload);
+  
+  int httpCode = http.POST(payload);
+  if (httpCode == HTTP_CODE_OK) {
+    String response = http.getString();
+    DynamicJsonDocument resDoc(4096);
+    deserializeJson(resDoc, response);
+    return resDoc["choices"][0]["message"]["content"].as<String>();
+  }
+  return "";
+}
+
+// 语音合成函数（需要实现TTS服务）
+void text_to_speech(String text) {
+  // 此处需要集成TTS服务（如Google Cloud TTS）
+  // 获取音频数据后通过I2S播放
+}
+
+void setup() {
+  Serial.begin(115200);
+  
+  // 连接WiFi
+  WiFi.begin(ssid, password);
+  while (WiFi.status() != WL_CONNECTED) {
+    delay(500);
+    Serial.print(".");
+  }
+  Serial.println("WiFi Connected");
+
+  // 初始化I2S
+  auto config = i2s.defaultConfig(TX_MODE);
+  config.sample_rate = sample_rate;
+  config.bits_per_sample = 16;
+  config.channels = 1;
+  i2s.begin(config);
+}
+
+void loop() {
+  // 录音
+  uint8_t audio_buffer[buffer_size];
+  record_audio(audio_buffer, buffer_size);
+
+  // 语音识别
+  String text = speech_to_text(audio_buffer, buffer_size);
+  if (!text.isEmpty()) {
+    Serial.println("识别结果: " + text);
+    
+    // 生成回复
+    String response = generate_response(text);
+    Serial.println("AI回复: " + response);
+    
+    // 语音合成
+    text_to_speech(response);
+  }
+  
+  delay(1000);
+}
